@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>ARQuest</title>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { background:#000; font-family:'Segoe UI',Arial,sans-serif; overflow:hidden; width:100vw; height:100vh; }
+
+    #video {
+      position:fixed; inset:0; width:100%; height:100%;
+      object-fit:cover; z-index:1;
+    }
+    #three-canvas {
+      position:fixed; inset:0; width:100%; height:100%;
+      z-index:2; pointer-events:none; display:none;
+    }
+
+    /* Екран сканування */
+    #scan-overlay {
+      position:fixed; inset:0; display:flex; flex-direction:column;
+      align-items:center; justify-content:center; z-index:10; gap:24px;
+    }
+    .scan-frame {
+      width:220px; height:220px;
+      border:3px solid rgba(255,255,255,0.9); border-radius:16px;
+      box-shadow:0 0 0 9999px rgba(0,0,0,0.45); position:relative;
+    }
+    .scan-frame::before, .scan-frame::after {
+      content:''; position:absolute; width:32px; height:32px;
+      border-color:#4ade80; border-style:solid;
+    }
+    .scan-frame::before { top:-3px; left:-3px; border-width:4px 0 0 4px; border-radius:12px 0 0 0; }
+    .scan-frame::after  { bottom:-3px; right:-3px; border-width:0 4px 4px 0; border-radius:0 0 12px 0; }
+    .scan-line {
+      position:absolute; left:8px; right:8px; height:2px;
+      background:linear-gradient(to right, transparent, #4ade80, transparent);
+      animation:scan 2s ease-in-out infinite; top:0;
+    }
+    @keyframes scan { 0%{top:8px;opacity:1} 90%{top:calc(100% - 10px);opacity:1} 100%{top:calc(100% - 10px);opacity:0} }
+    .scan-hint {
+      color:#fff; font-size:16px; text-align:center;
+      background:rgba(0,0,0,0.5); padding:10px 20px; border-radius:24px;
+    }
+
+    /* Завантаження */
+    #loading {
+      display:none; position:fixed; inset:0; z-index:30;
+      align-items:center; justify-content:center;
+      flex-direction:column; gap:16px; background:rgba(0,0,0,0.5);
+    }
+    #loading.show { display:flex; }
+    .spinner {
+      width:48px; height:48px; border:4px solid rgba(255,255,255,0.2);
+      border-top-color:#4ade80; border-radius:50%;
+      animation:spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    .loading-text { color:#fff; font-size:16px; }
+
+    /* UI */
+    #ar-ui {
+      display:none; position:fixed; inset:0; z-index:20;
+      pointer-events:none; flex-direction:column;
+      align-items:center; justify-content:flex-end; padding-bottom:60px;
+    }
+    #tap-hint {
+      background:rgba(0,0,0,0.6); color:#fff; font-size:15px;
+      padding:10px 24px; border-radius:24px;
+      animation:pulse 1.8s ease-in-out infinite;
+    }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
+
+    /* COLLECTED */
+    #collected-msg {
+      display:none; position:fixed; inset:0; z-index:50;
+      align-items:center; justify-content:center; pointer-events:none;
+    }
+    #collected-msg.show { display:flex; }
+    .collected-inner { text-align:center; animation:popIn 0.4s cubic-bezier(0.175,0.885,0.32,1.275) forwards; }
+    @keyframes popIn { 0%{transform:scale(0.5);opacity:0} 100%{transform:scale(1);opacity:1} }
+    .collected-icon { font-size:72px; line-height:1; }
+    .collected-text {
+      display:block; font-size:42px; font-weight:800; color:#fff;
+      text-shadow:0 0 20px rgba(74,222,128,0.9), 0 2px 8px rgba(0,0,0,0.6);
+      letter-spacing:4px; margin-top:8px;
+    }
+    .collected-sub { display:block; font-size:16px; color:rgba(255,255,255,0.8); margin-top:8px; }
+
+    #reset-btn {
+      display:none; position:fixed; top:24px; right:20px; z-index:40;
+      background:rgba(0,0,0,0.6); color:#fff;
+      border:1.5px solid rgba(255,255,255,0.4);
+      border-radius:24px; padding:8px 18px; font-size:14px; cursor:pointer;
+    }
+    #qr-canvas { display:none; }
+  </style>
+</head>
+<body>
+  <video id="video" autoplay muted playsinline></video>
+  <canvas id="qr-canvas"></canvas>
+  <canvas id="three-canvas"></canvas>
+
+  <div id="scan-overlay">
+    <div class="scan-frame"><div class="scan-line"></div></div>
+    <p class="scan-hint">Наведи камеру на QR-код</p>
+  </div>
+
+  <div id="loading">
+    <div class="spinner"></div>
+    <p class="loading-text">Завантаження персонажа...</p>
+  </div>
+
+  <div id="ar-ui">
+    <div id="tap-hint">Торкнись екрану</div>
+  </div>
+
+  <div id="collected-msg">
+    <div class="collected-inner">
+      <span class="collected-icon">✦</span>
+      <span class="collected-text">COLLECTED!</span>
+      <span class="collected-sub">Персонажа знайдено</span>
+    </div>
+  </div>
+
+  <button id="reset-btn" onclick="resetApp()">↩ Знову</button>
+
+  <script>
+    const scanOverlay  = document.getElementById('scan-overlay');
+    const arUi         = document.getElementById('ar-ui');
+    const tapHint      = document.getElementById('tap-hint');
+    const collectedMsg = document.getElementById('collected-msg');
+    const resetBtn     = document.getElementById('reset-btn');
+    const loadingEl    = document.getElementById('loading');
+    const video        = document.getElementById('video');
+    const qrCanvas     = document.getElementById('qr-canvas');
+    const threeCanvas  = document.getElementById('three-canvas');
+    const qrCtx        = qrCanvas.getContext('2d');
+
+    let scanning   = true;
+    let tracking   = false;   // true = персонаж spawned, стежимо за QR
+    let collected  = false;
+
+    // Three.js об'єкти
+    let renderer, scene, cam, clock;
+    let charModel, mixer, animations = [], currentAction;
+    let animFrame;
+
+    // Висота персонажа над маркером (h у формулі P_char = T_k · (0,h,0,1))
+    const H_OFFSET = 0.15;
+
+    // Остання відома позиція маркера на екрані (NDC)
+    let lastMarkerNDC = { x: 0, y: 0, size: 0 };
+    let markerVisible = false;
+
+    // ── Камера ──────────────────────────────────────
+    async function startCamera() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' }
+        });
+        video.srcObject = stream;
+        await video.play();
+        setTimeout(() => setInterval(processFrame, 100), 1500);
+      } catch(e) {
+        alert('Немає доступу до камери. Відкрий у Chrome і дозволь камеру.');
+      }
+    }
+
+    // ── Головний цикл: сканування + відстеження ─────
+    function processFrame() {
+      if (video.videoWidth === 0) return;
+
+      qrCanvas.width  = video.videoWidth;
+      qrCanvas.height = video.videoHeight;
+      qrCtx.drawImage(video, 0, 0);
+
+      const img  = qrCtx.getImageData(0, 0, qrCanvas.width, qrCanvas.height);
+      const code = jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' });
+
+      if (code) {
+        const loc = code.location;
+
+        // Центр QR у пікселях відеокадру
+        const cx = (loc.topLeftCorner.x + loc.bottomRightCorner.x) / 2;
+        const cy = (loc.topLeftCorner.y + loc.bottomRightCorner.y) / 2;
+        // Розмір QR (для оцінки відстані)
+        const sz = Math.abs(loc.bottomRightCorner.x - loc.topLeftCorner.x);
+
+        // Перетворюємо у NDC [-1, 1]
+        lastMarkerNDC.x    =  (cx / qrCanvas.width)  * 2 - 1;
+        lastMarkerNDC.y    = -(cy / qrCanvas.height) * 2 + 1;
+        lastMarkerNDC.size =   sz / qrCanvas.width;
+        markerVisible      = true;
+
+        if (scanning) {
+          // Перше сканування — спавнимо персонажа
+          scanning = false;
+          scanOverlay.style.display = 'none';
+          loadingEl.classList.add('show');
+          initAR();
+        }
+      } else {
+        markerVisible = false;
+      }
+    }
+
+    // ── Ініціалізація Three.js ───────────────────────
+    function initAR() {
+      renderer = new THREE.WebGLRenderer({ canvas: threeCanvas, alpha: true, antialias: true });
+      renderer.setPixelRatio(window.devicePixelRatio);
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setClearColor(0x000000, 0);
+      renderer.outputEncoding = THREE.sRGBEncoding;
+      threeCanvas.style.display = 'block';
+
+      scene = new THREE.Scene();
+
+      // Ортографічна проекція для точного відображення поверх відео
+      cam = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.01, 100);
+      cam.position.set(0, 0, 5);
+
+      // Освітлення
+      scene.add(new THREE.AmbientLight(0xffffff, 1.4));
+      const dir = new THREE.DirectionalLight(0xffffff, 1.5);
+      dir.position.set(2, 4, 3);
+      scene.add(dir);
+
+      clock = new THREE.Clock();
+
+      // Завантаження моделі
+      const loader = new THREE.GLTFLoader();
+      loader.load('character.glb',
+        (gltf) => {
+          loadingEl.classList.remove('show');
+          charModel = gltf.scene;
+
+          // Автомасштаб
+          const box  = new THREE.Box3().setFromObject(charModel);
+          const size = box.getSize(new THREE.Vector3());
+          const s    = 1.2 / Math.max(size.x, size.y, size.z);
+          charModel.scale.setScalar(s);
+
+          // Виправити основу на Y=0
+          const box2 = new THREE.Box3().setFromObject(charModel);
+          charModel.position.y = -box2.min.y;
+
+          scene.add(charModel);
+
+          // Анімація
+          animations = gltf.animations;
+          if (animations.length > 0) {
+            mixer = new THREE.AnimationMixer(charModel);
+            playAnim(0, true);
+          }
+
+          // Анімація появи (scale 0 → 1)
+          charModel.scale.setScalar(0);
+          spawnEffect(charModel, s);
+
+          tracking = true;
+          arUi.style.display    = 'flex';
+          resetBtn.style.display = 'block';
+          renderLoop();
+        },
+        (p) => {
+          if (p.total)
+            document.querySelector('.loading-text').textContent =
+              'Завантаження... ' + Math.round(p.loaded / p.total * 100) + '%';
+        },
+        (err) => {
+          loadingEl.classList.remove('show');
+          alert('Помилка завантаження: ' + err.message);
+        }
+      );
+
+      window.addEventListener('resize', () => {
+        cam.aspect = window.innerWidth / window.innerHeight;
+        cam.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+    }
+
+    // ── Анімація появи ───────────────────────────────
+    function spawnEffect(model, targetScale) {
+      const start = performance.now();
+      const dur   = 500;
+      function step(now) {
+        const t    = Math.min((now - start) / dur, 1);
+        const ease = 1 - Math.pow(1 - t, 3);
+        model.scale.setScalar(targetScale * ease);
+        if (t < 1) requestAnimationFrame(step);
+      }
+      requestAnimationFrame(step);
+    }
+
+    // ── Render loop: позиціонування за маркером ──────
+    function renderLoop() {
+      animFrame = requestAnimationFrame(renderLoop);
+      const delta = clock.getDelta();
+      if (mixer) mixer.update(delta);
+
+      if (charModel && tracking) {
+        // P_char = T_k · (0, h, 0, 1)ᵀ
+        // Перетворюємо NDC позицію маркера у 3D координати сцени
+        // Відстань оцінюємо за розміром QR: більший QR = ближче
+        const dist = Math.max(0.5, Math.min(4.0, 0.15 / (lastMarkerNDC.size + 0.001)));
+
+        // Вектор у world space через unproject
+        const targetVec = new THREE.Vector3(lastMarkerNDC.x, lastMarkerNDC.y, 0.5);
+        targetVec.unproject(cam);
+        targetVec.sub(cam.position).normalize();
+        targetVec.multiplyScalar(dist);
+        targetVec.add(cam.position);
+
+        // Застосовуємо формулу: P_char.y += H_OFFSET (h)
+        targetVec.y += H_OFFSET;
+
+        if (markerVisible) {
+          // Маркер видимий — плавно рухаємось до нього
+          charModel.position.lerp(targetVec, 0.15);
+        }
+        // Якщо маркер не видимий — залишаємось на останній позиції
+
+        // Персонаж завжди дивиться на камеру (по горизонталі)
+        const lookTarget = new THREE.Vector3(cam.position.x, charModel.position.y, cam.position.z);
+        charModel.lookAt(lookTarget);
+      }
+
+      renderer.render(scene, cam);
+    }
+
+    // ── Анімації ─────────────────────────────────────
+    function playAnim(index, loop) {
+      if (!mixer || !animations[index]) return;
+      if (currentAction) currentAction.fadeOut(0.3);
+      const action = mixer.clipAction(animations[index]);
+      action.reset();
+      action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
+      action.clampWhenFinished = !loop;
+      action.fadeIn(0.3).play();
+      currentAction = action;
+    }
+
+    // ── Тап ──────────────────────────────────────────
+    document.addEventListener('click', handleTap);
+    document.addEventListener('touchstart', handleTap, { passive: true });
+
+    function handleTap(e) {
+      if (e.target === resetBtn) return;
+      if (!tracking) return;
+      if (collected) return;
+      collected = true;
+
+      const idx = animations.length > 1 ? 1 : 0;
+      playAnim(idx, false);
+
+      tapHint.style.display = 'none';
+      collectedMsg.classList.add('show');
+      setTimeout(() => collectedMsg.classList.remove('show'), 3000);
+
+      if (animations.length > 1 && mixer) {
+        mixer.addEventListener('finished', () => playAnim(0, true), { once: true });
+      }
+    }
+
+    // ── Скидання ─────────────────────────────────────
+    function resetApp() {
+      collected = false; scanning = true; tracking = false; markerVisible = false;
+
+      if (animFrame)  cancelAnimationFrame(animFrame);
+      if (renderer)   { renderer.dispose(); renderer = null; }
+      if (mixer)      { mixer.stopAllAction(); mixer = null; }
+      scene = null; cam = null; charModel = null; animations = []; currentAction = null;
+
+      threeCanvas.style.display = 'none';
+      arUi.style.display        = 'none';
+      resetBtn.style.display    = 'none';
+      tapHint.style.display     = 'block';
+      collectedMsg.classList.remove('show');
+      loadingEl.classList.remove('show');
+      scanOverlay.style.display = 'flex';
+
+      startCamera();
+    }
+
+    startCamera();
+  </script>
+</body>
+</html>
